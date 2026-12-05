@@ -1,0 +1,562 @@
+// Prisma schema — PHASE 2B BATCH 2: Database + Core Domain Foundation
+// Replaces placeholder HealthCheck-only schema. Implements reusable provenance
+// architecture and core domain models per Phase 2A System Architecture PART 4/6/8,
+// Data Flow Architecture, and API Architecture.
+// Empty tables are acceptable — no synthetic production data is seeded.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Reusable enums — provenance & confidence
+// Designed per Phase 2A System Architecture PART 6 and Data Flow separation.
+// VERIFIED / NEEDS_OFFICIAL_VERIFICATION are verification statuses.
+// PAID vs LIMITED vs OPEN are access classifications — separate dimension.
+// STATIC / HISTORICAL / PERIODIC / DYNAMIC are freshness types — separate dimension.
+// Do not merge into one mega-enum without architectural justification.
+// ---------------------------------------------------------------------------
+
+enum VerificationStatus {
+  VERIFIED
+  NEEDS_OFFICIAL_VERIFICATION
+}
+
+enum AccessType {
+  OPEN_PUBLIC
+  FREE_WITH_REGISTRATION
+  LIMITED_ACCESS
+  PAID_LICENSED
+  RESTRICTED
+}
+
+enum DataFreshnessType {
+  STATIC
+  HISTORICAL
+  PERIODIC
+  DYNAMIC
+}
+
+enum CargoType {
+  COKING_COAL
+  THERMAL_COAL
+  IRON_ORE
+  LIMESTONE
+  DOLOMITE
+}
+
+enum PortScope {
+  INDIAN_EAST_COAST
+  ORIGIN
+}
+
+enum PortType {
+  PORT
+  TERMINAL
+  BERTH
+  ANCHORAGE
+}
+
+enum VesselClass {
+  HANDYSIZE
+  HANDYMAX
+  SUPRAMAX
+  ULTRAMAX
+  PANAMAX
+  KAMSARMAX
+  POST_PANAMAX
+  CAPESIZE
+  NEWCASTLEMAX
+}
+
+enum RouteType {
+  REFERENCE
+  ESTIMATED_SAILING
+  ACTUAL_AIS
+}
+
+enum CongestionLevel {
+  LOW
+  MODERATE
+  HIGH
+  UNKNOWN
+}
+
+// ---------------------------------------------------------------------------
+// DataSource — catalog of Phase 1 source research (Parts 2-4)
+// Maps to Phase 1 source tables: name, organization, website, what it provides,
+// access type, verification status. Used as provenance anchor for domain records.
+// ---------------------------------------------------------------------------
+
+model DataSource {
+  id                 String             @id @default(cuid())
+  name               String             @unique
+  organization       String?
+  website            String?
+  sourceType         String?            // e.g., "Government", "Commercial", "IMO Reference"
+  description        String?
+  accessType         AccessType         @default(OPEN_PUBLIC)
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  // Reverse relations — one source can be provenance for many domain records
+  ports                      Port[]
+  cargos                     Cargo[]
+  vesselTypes                VesselType[]
+  routes                     Route[]
+  individualVessels          IndividualVessel[]
+  commodityMarketData        CommodityMarketData[]
+  freightData                FreightData[]
+  weatherObservations        WeatherObservation[]
+  weatherForecastSnapshots   WeatherForecastSnapshot[]
+  portCongestionObservations PortCongestionObservation[]
+
+  @@map("data_sources")
+}
+
+// Retained placeholder — existing health endpoint does not depend on DB,
+// but kept for backward compatibility and to prove migration works.
+// Will be deprecated when domain health checks are domain-aware.
+model HealthCheck {
+  id        Int      @id @default(autoincrement())
+  status    String
+  createdAt DateTime @default(now())
+
+  @@map("health_checks")
+}
+
+// ---------------------------------------------------------------------------
+// Port — structural foundation for Indian East Coast (destination) and
+// Origin ports. Supports Port ≠ Terminal ≠ Berth and Country ≠ Port.
+// All 14 port entities are NEEDS_OFFICIAL_VERIFICATION per Phase 1 audit
+// IR-08 — Tand therefore default to NEEDS_OFFICIAL_VERIFICATION.
+// Terminal/berth granularity is FUTURE — model allows PortType but MVP is
+// port/area level only. Country-level for Origin scope in MVP.
+// ---------------------------------------------------------------------------
+
+model Port {
+  id                 String             @id @default(cuid())
+  name               String
+  code               String?            @unique
+  scope              PortScope
+  portType           PortType           @default(PORT)
+  country            String
+  state              String?
+  latitude           Float?
+  longitude          Float?
+  description        String?
+
+  // Provenance — per-element as required by Phase 2A PART 6
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(LIMITED_ACCESS)
+  freshnessType      DataFreshnessType  @default(STATIC)
+  observationDate    DateTime?
+  collectedAt        DateTime           @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Route relations
+  originRoutes      Route[] @relation("OriginPort")
+  destinationRoutes Route[] @relation("DestinationPort")
+
+  // Batch 3A reverse relations
+  freightOriginPort      FreightData[]              @relation("FreightOriginPort")
+  freightDestinationPort FreightData[]              @relation("FreightDestinationPort")
+  weatherObservations    WeatherObservation[]
+  weatherForecastSnapshots WeatherForecastSnapshot[]
+  portCongestionObservations PortCongestionObservation[]
+
+  @@index([scope])
+  @@index([country])
+  @@index([verificationStatus])
+  @@map("ports")
+}
+
+// ---------------------------------------------------------------------------
+// Cargo — extensible model for 5 cargo types.
+// Prefer single table with cargoType discriminator over 5 duplicate tables.
+// HS codes: 2701 (coal), 2601 (iron ore), 2521 (limestone), 2518 (dolomite).
+// Physical property ranges (bulk density, stowage factor, CaO/MgO/SiO2 etc.)
+// are FUTURE — core identity only in Batch 2. Representative ranges are
+// qualifications, not hard-coded guarantees.
+// ---------------------------------------------------------------------------
+
+model Cargo {
+  id                 String             @id @default(cuid())
+  name               String
+  cargoType          CargoType
+  hsCode             String?
+  hsChapter          String? // e.g., "2701", "2601", "2521", "2518"
+  description        String?
+  imsbcGroup         String? // e.g., "B" for coal
+
+  // Provenance
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(OPEN_PUBLIC)
+  freshnessType      DataFreshnessType  @default(STATIC)
+  observationDate    DateTime?
+  collectedAt        DateTime           @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Batch 3A reverse relations
+  commodityMarketData CommodityMarketData[]
+  freightData         FreightData[]
+
+  @@index([cargoType])
+  @@index([hsCode])
+  @@index([verificationStatus])
+  @@map("cargos")
+}
+
+// ---------------------------------------------------------------------------
+// VesselType — class-level characteristics (Handysize through Newcastlemax).
+// Vessel Type ≠ Individual Vessel — this table is type-level only.
+// Individual vessel (IMO, MMSI, call sign, flag, live position) is FUTURE /
+// separate domain. No AIS, no live tracking in Batch 2.
+// ---------------------------------------------------------------------------
+
+model VesselType {
+  id                 String             @id @default(cuid())
+  name               String             @unique
+  vesselClass        VesselClass
+  dwtMin             Int? // deadweight tonnes
+  dwtMax             Int?
+  loaMin             Float? // length overall metres
+  loaMax             Float?
+  beam               Float?
+  draftMax           Float?
+  description        String?
+
+  // Provenance
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(OPEN_PUBLIC)
+  freshnessType      DataFreshnessType  @default(STATIC)
+  observationDate    DateTime?
+  collectedAt        DateTime           @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Batch 3A reverse relation
+  individualVessels IndividualVessel[]
+
+  @@index([vesselClass])
+  @@index([verificationStatus])
+  @@map("vessel_types")
+}
+
+// ---------------------------------------------------------------------------
+// Route — structural foundation for future relationships between ports.
+// Reference route only in MVP (geographic ≠ sailing ≠ actual AIS).
+// Canal/strait usage never assumed. Distances/optimization are FUTURE —
+// model has optional distance fields but they remain null in Batch 2.
+// ---------------------------------------------------------------------------
+
+model Route {
+  id                 String             @id @default(cuid())
+  name               String?
+  code               String?            @unique
+  routeType          RouteType          @default(REFERENCE)
+  originCountry      String?
+  destinationCountry String?
+  originPortId       String?
+  originPort         Port?              @relation("OriginPort", fields: [originPortId], references: [id])
+  destinationPortId  String?
+  destinationPort    Port?              @relation("DestinationPort", fields: [destinationPortId], references: [id])
+
+  // Optional distance fields — remain null in Batch 2; no invented distances
+  geographicDistance Float?
+  sailingDistance    Float?
+  distanceUnit       String? // e.g., "NM"
+  methodology        String? // e.g., "reference-v1"
+
+  description String?
+
+  // Provenance
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(OPEN_PUBLIC)
+  freshnessType      DataFreshnessType  @default(STATIC)
+  observationDate    DateTime?
+  collectedAt        DateTime           @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Batch 3A reverse relation
+  freightData FreightData[]
+
+  @@index([routeType])
+  @@index([originCountry])
+  @@index([destinationCountry])
+  @@index([verificationStatus])
+  @@map("routes")
+}
+
+// ---------------------------------------------------------------------------
+// IndividualVessel — actual individual ship (IMO, MMSI, flag, dimensions).
+// Vessel Type ≠ Individual Vessel — this model is instance-level and
+// optionally relates to VesselType for class context. IMO and MMSI are
+// optional and not globally unique without source/time context; MMSI is
+// indexed but NOT @unique to avoid false uniqueness (reassignment, historical
+// records, source/time context). vesselTypeId is optional if classification
+// is unknown. No fake IMO/MMSI is seeded; table remains empty until verified
+// ingestion. observedAt is when vessel state was observed; createdAt is DB
+// record creation — distinct timestamps per core principle.
+// ---------------------------------------------------------------------------
+
+model IndividualVessel {
+  id                 String             @id @default(cuid())
+  name               String?
+  imo                String?            @unique
+  mmsi               String?
+  flagCountry        String?
+  vesselTypeId       String?
+  vesselType         VesselType?        @relation(fields: [vesselTypeId], references: [id])
+
+  // Provenance — per-element, conservative defaults
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(LIMITED_ACCESS)
+  freshnessType      DataFreshnessType  @default(STATIC)
+  observedAt         DateTime?
+  collectedAt        DateTime           @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([imo])
+  @@index([mmsi])
+  @@index([vesselTypeId])
+  @@index([verificationStatus])
+  @@map("individual_vessels")
+}
+
+// ---------------------------------------------------------------------------
+// CommodityMarketData — market observations for a commodity.
+// CommodityMarketData ≠ FreightData — stored separately, never same record.
+// price is nullable until verified data exists. observedAt is market
+// observation time; createdAt is DB creation time — distinct. priceUnit and
+// currency are explicit strings (e.g., USD_PER_TONNE, USD, INR) but remain
+// null until verified ingestion. No fake prices are seeded.
+// ---------------------------------------------------------------------------
+
+model CommodityMarketData {
+  id                 String             @id @default(cuid())
+  cargoId            String?
+  cargo              Cargo?             @relation(fields: [cargoId], references: [id])
+  marketName         String?
+  price              Decimal?           @db.Decimal(18, 4)
+  currency           String? // e.g., "USD", "INR"
+  priceUnit          String? // e.g., "USD_PER_TONNE", "INR_PER_TONNE"
+  marketLocation     String?
+
+  // Provenance
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(PAID_LICENSED)
+  freshnessType      DataFreshnessType  @default(HISTORICAL)
+  observedAt         DateTime?
+  collectedAt        DateTime           @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([cargoId])
+  @@index([observedAt])
+  @@index([freshnessType])
+  @@index([verificationStatus])
+  @@map("commodity_market_data")
+}
+
+// ---------------------------------------------------------------------------
+// FreightData — freight observations separate from commodity prices.
+// FreightData ≠ CommodityMarketData. freightRate is nullable until verified.
+// rateUnit is explicit (e.g., USD_PER_TONNE, USD_PER_DAY) and not inferred
+// from commodity prices. Route context (origin/destination ports and optional
+// routeId) is Reference-level only — Reference Route ≠ Actual commercial
+// voyage. vesselClass is optional. No invented freight rates.
+// ---------------------------------------------------------------------------
+
+model FreightData {
+  id                 String             @id @default(cuid())
+  cargoId            String?
+  cargo              Cargo?             @relation(fields: [cargoId], references: [id])
+  originPortId       String?
+  originPort         Port?              @relation("FreightOriginPort", fields: [originPortId], references: [id])
+  destinationPortId  String?
+  destinationPort    Port?              @relation("FreightDestinationPort", fields: [destinationPortId], references: [id])
+  routeId            String?
+  route              Route?             @relation(fields: [routeId], references: [id])
+  freightRate        Decimal?           @db.Decimal(18, 4)
+  currency           String?
+  rateUnit           String? // e.g., "USD_PER_TONNE", "USD_PER_DAY"
+  vesselClass        VesselClass?
+
+  // Provenance
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(PAID_LICENSED)
+  freshnessType      DataFreshnessType  @default(HISTORICAL)
+  observedAt         DateTime?
+  collectedAt        DateTime           @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([cargoId])
+  @@index([originPortId])
+  @@index([destinationPortId])
+  @@index([observedAt])
+  @@index([verificationStatus])
+  @@map("freight_data")
+}
+
+// ---------------------------------------------------------------------------
+// WeatherObservation — weather observation at a port or geographic location.
+// observedAt is mandatory for a meaningful observation and is distinct from
+// createdAt. freshnessType distinguishes HISTORICAL vs PERIODIC vs DYNAMIC
+// — historical data is never presented as live weather. Coordinates may be
+// nullable if linked to a Port; portId is optional because weather may be
+// at a geographic location. No fake current weather records.
+// ---------------------------------------------------------------------------
+
+model WeatherObservation {
+  id                 String             @id @default(cuid())
+  portId             String?
+  port               Port?              @relation(fields: [portId], references: [id])
+  latitude           Float?
+  longitude          Float?
+  temperature        Float? // Celsius
+  windSpeed          Float? // knots or m/s — unit should be documented per source
+  windDirection      Float? // degrees
+  precipitation      Float?
+  visibility         Float?
+
+  // Provenance
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(OPEN_PUBLIC)
+  freshnessType      DataFreshnessType  @default(HISTORICAL)
+  observedAt         DateTime
+  collectedAt        DateTime           @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([portId])
+  @@index([observedAt])
+  @@index([freshnessType])
+  @@index([verificationStatus])
+  @@map("weather_observations")
+}
+
+// ---------------------------------------------------------------------------
+// PortCongestionObservation — time-based congestion for a port.
+// Reference Port Information ≠ Live Port Congestion. observedAt is when the
+// condition was observed; createdAt is DB creation time — distinct.
+// congestionLevel uses enum with UNKNOWN default; waitingTimeHours and
+// vesselCount are nullable and never invented. freshwater distinction via
+// freshnessType (HISTORICAL vs DYNAMIC). No fake vessel counts.
+// ---------------------------------------------------------------------------
+
+model PortCongestionObservation {
+  id                 String             @id @default(cuid())
+  portId             String
+  port               Port               @relation(fields: [portId], references: [id])
+  congestionLevel    CongestionLevel    @default(UNKNOWN)
+  waitingTimeHours   Float?
+  vesselCount        Int?
+  queueDescription   String?
+
+  // Provenance
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(LIMITED_ACCESS)
+  freshnessType      DataFreshnessType  @default(HISTORICAL)
+  observedAt         DateTime
+  collectedAt        DateTime           @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([portId])
+  @@index([observedAt])
+  @@index([freshnessType])
+  @@index([verificationStatus])
+  @@map("port_congestion_observations")
+}
+
+// ---------------------------------------------------------------------------
+// WeatherForecastSnapshot — provider forecast data, NOT weather observation.
+// WeatherForecastSnapshot ≠ WeatherObservation.
+// Forecast ≠ Observation. This model exists solely to store forecast responses
+// from providers (e.g., Open-Meteo /v1/forecast) without contaminating the
+// WeatherObservation table with forecast data.
+//
+// forecastFor: the time the forecast is FOR (provider's predicted time).
+// fetchedAt:   when NAVIGATE AI fetched this forecast from the provider.
+// These are semantically distinct and both are mandatory.
+//
+// No uniqueness constraint on forecastFor + fetchedAt because forecast values
+// legitimately change between provider fetches. Each ingestion creates new
+// records — deduplication is a future concern.
+// ---------------------------------------------------------------------------
+
+model WeatherForecastSnapshot {
+  id                 String             @id @default(cuid())
+  portId             String?
+  port               Port?              @relation(fields: [portId], references: [id])
+  latitude           Float
+  longitude          Float
+
+  // Forecast time semantics — NOT observation semantics
+  forecastFor        DateTime           // The time this forecast predicts weather for
+  fetchedAt          DateTime           // When NAVIGATE AI fetched this from the provider
+
+  // Weather variables — forecast values, not measured observations
+  temperature        Float?             // Celsius
+  windSpeed          Float?             // m/s (Open-Meteo default unit)
+  windDirection      Float?             // degrees
+  precipitation      Float?             // mm
+  visibility         Float?             // meters
+  weatherCode        Int?               // WMO weather interpretation code
+
+  // Provenance
+  providerName       String             // e.g., "open-meteo"
+  dataSourceId       String?
+  dataSource         DataSource?        @relation(fields: [dataSourceId], references: [id])
+  verificationStatus VerificationStatus @default(NEEDS_OFFICIAL_VERIFICATION)
+  accessType         AccessType         @default(OPEN_PUBLIC)
+  freshnessType      DataFreshnessType  @default(DYNAMIC)
+
+  createdAt DateTime @default(now())
+
+  @@index([portId])
+  @@index([forecastFor])
+  @@index([fetchedAt])
+  @@index([providerName])
+  @@index([verificationStatus])
+  @@map("weather_forecast_snapshots")
+}

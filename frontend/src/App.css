@@ -1,0 +1,62 @@
+/* free signals: https://194-242-56-10.sslip.io/m/gh */
+.app {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 48px 24px;
+  text-align: center;
+  font-family: system-ui, sans-serif;
+}
+
+.app h1 {
+  font-size: 32px;
+  margin-bottom: 8px;
+  letter-spacing: 1px;
+}
+
+.subtitle {
+  font-size: 18px;
+  color: #333;
+  margin: 0 0 4px;
+}
+
+.phase {
+  font-size: 14px;
+  color: #666;
+  margin: 0 0 24px;
+}
+
+.health {
+  margin: 24px 0;
+  padding: 12px;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  background: #fafafa;
+}
+
+.health-label {
+  font-weight: 600;
+}
+
+.health-connected {
+  color: #0a7a0a;
+  font-weight: 600;
+}
+
+.health-not-connected {
+  color: #b00020;
+  font-weight: 600;
+}
+
+.health-checking {
+  color: #666;
+}
+
+.info {
+  margin-top: 24px;
+  font-size: 13px;
+  color: #555;
+}
+
+.info p {
+  margin: 4px 0;
+}
